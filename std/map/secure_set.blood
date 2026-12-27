@@ -1,0 +1,127 @@
+/// HashDoS-resistant keyed set (`std.SecureSet<T>`), a thin wrapper over
+/// `std.SecureMap<T, ()>`.
+///
+/// The defaults guide has long told users to fake a set with
+/// `SecureMap<T, ()>` when keys are untrusted; this gives that idiom a real
+/// type with set-shaped operations. Membership uses SipHash-1-3
+/// (`std.crypto.SipKey`) over each element's full raw bytes, exactly like
+/// `std.SecureMap`, so an attacker who chooses the elements cannot choose
+/// colliding hashes and slow lookups down.
+///
+/// Construction needs a key: `new` and `with_capacity` draw a random one
+/// (`needs { std.sys.Random }`); `with_key` and `with_key_and_capacity` take
+/// an explicit `std.crypto.SipKey` and need no effects, so they work in
+/// `caps: []` and compile-time code that already holds a key. The key is
+/// kept in the set so the algebra operations (`union`, `intersection`,
+/// `difference`) can build their result under the left operand's key.
+///
+/// `elements()` returns members in storage order, which depends on the
+/// secret key. Do not rely on it.
+namespace std;
+
+pub struct SecureSet<T> {
+    priv key: std.crypto.SipKey,
+    priv m: SecureMap<T, ()>,
+}
+
+pub fn SecureSet.new<T>() -> SecureSet<T> needs { std.sys.Random } fails { std.sys.IoError } {
+    let key: std.crypto.SipKey = try { std.crypto.SipKey.random()? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "") }
+    SecureSet { key, m: SecureMap.with_key(key) }
+}
+
+pub fn SecureSet.with_key<T>(key: std.crypto.SipKey) -> SecureSet<T> {
+    SecureSet { key, m: SecureMap.with_key(key) }
+}
+
+pub fn SecureSet.with_capacity<T>(cap: u64) -> SecureSet<T> needs { std.sys.Random } fails { std.sys.IoError } {
+    let key: std.crypto.SipKey = try { std.crypto.SipKey.random()? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "") }
+    SecureSet { key, m: SecureMap.with_key_and_capacity(key, cap) }
+}
+
+pub fn SecureSet.with_key_and_capacity<T>(key: std.crypto.SipKey, cap: u64) -> SecureSet<T> {
+    SecureSet { key, m: SecureMap.with_key_and_capacity(key, cap) }
+}
+
+pub fn SecureSet.len<T>(s: SecureSet<T>) -> u64 { s.m.len() }
+
+pub fn SecureSet.is_empty<T>(s: SecureSet<T>) -> bool { s.m.is_empty() }
+
+pub fn SecureSet.contains<T: Eq + SipHash>(s: SecureSet<T>, x: T) -> bool { s.m.contains(x) }
+
+pub fn SecureSet.contains_str(s: SecureSet<str>, key: str) -> bool { s.m.contains_str(key) }
+
+/// Adds `x`; returns `true` when it was not already a member.
+pub fn SecureSet.insert<T: Eq + SipHash>(mut s: SecureSet<T>, move x: T) -> bool {
+    let before: u64 = s.m.len()
+    s.m.insert(x, ())
+    s.m.len() > before
+}
+
+/// Removes `x`; returns `true` when it was a member.
+pub fn SecureSet.remove<T: Eq + SipHash>(mut s: SecureSet<T>, x: T) -> bool {
+    s.m.remove(x) != .None
+}
+
+pub fn SecureSet.clear<T>(mut s: SecureSet<T>) {
+    s.m.clear()
+}
+
+/// Owned copy of the members, in storage order (see the type note).
+pub fn SecureSet.elements<T: Clone>(s: SecureSet<T>) -> Vec<T> { s.m.keys() }
+
+/// Borrowed view of the members, in storage order (see the type note).
+pub fn SecureSet.elements_view<T>(s: SecureSet<T>) -> [T] { s.m.keys_view() }
+
+pub fn SecureSet.for_each<T: Clone>(s: SecureSet<T>, f: |T| -> () fails E) fails E {
+    let ks: Vec<T> = s.m.keys()
+    for i in 0u64..ks.len() { f(ks[i])? }
+}
+
+/// Every member of `a` or `b`, in a fresh set keyed like `a`.
+pub fn SecureSet.union<T: Eq + SipHash + Clone>(a: SecureSet<T>, b: SecureSet<T>) -> SecureSet<T> {
+    let out: SecureSet<T> = SecureSet { key: a.key, m: SecureMap.with_key(a.key) }
+    let aks: Vec<T> = a.m.keys()
+    for i in 0u64..aks.len() { out.m.insert(aks[i].clone(), ()) }
+    let bks: Vec<T> = b.m.keys()
+    for i in 0u64..bks.len() { out.m.insert(bks[i].clone(), ()) }
+    out
+}
+
+/// Every member of `a` that is also in `b`, in a fresh set keyed like `a`.
+pub fn SecureSet.intersection<T: Eq + SipHash + Clone>(a: SecureSet<T>, b: SecureSet<T>) -> SecureSet<T> {
+    let out: SecureSet<T> = SecureSet { key: a.key, m: SecureMap.with_key(a.key) }
+    let aks: Vec<T> = a.m.keys()
+    for i in 0u64..aks.len() {
+        if b.m.contains(aks[i]) { out.m.insert(aks[i].clone(), ()) }
+    }
+    out
+}
+
+/// Every member of `a` that is not in `b`, in a fresh set keyed like `a`.
+pub fn SecureSet.difference<T: Eq + SipHash + Clone>(a: SecureSet<T>, b: SecureSet<T>) -> SecureSet<T> {
+    let out: SecureSet<T> = SecureSet { key: a.key, m: SecureMap.with_key(a.key) }
+    let aks: Vec<T> = a.m.keys()
+    for i in 0u64..aks.len() {
+        if !b.m.contains(aks[i]) { out.m.insert(aks[i].clone(), ()) }
+    }
+    out
+}
+
+/// `true` when every member of `a` is also in `b`.
+pub fn SecureSet.is_subset<T: Eq + SipHash + Clone>(a: SecureSet<T>, b: SecureSet<T>) -> bool {
+    if a.m.len() > b.m.len() { return false }
+    let aks: Vec<T> = a.m.keys()
+    for i in 0u64..aks.len() {
+        if !b.m.contains(aks[i]) { return false }
+    }
+    true
+}
+
+/// `true` when `a` and `b` share no member.
+pub fn SecureSet.is_disjoint<T: Eq + SipHash + Clone>(a: SecureSet<T>, b: SecureSet<T>) -> bool {
+    let aks: Vec<T> = a.m.keys()
+    for i in 0u64..aks.len() {
+        if b.m.contains(aks[i]) { return false }
+    }
+    true
+}

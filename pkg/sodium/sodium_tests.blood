@@ -1,0 +1,36 @@
+/// Roundtrip and known-answer tests for `pkg/sodium`.
+///
+/// The known-answer vector was produced by calling libsodium directly
+/// (the system `libsodium.so.23` via ctypes) with the same inputs, so the
+/// Blood bindings are checked against the native library itself, not
+/// against their own output.
+namespace sodium;
+
+test "pwhash_str roundtrip: right password verifies, wrong one does not, salts differ" {
+    provide { SodiumSys } {
+        assert Sodium.init()
+        let enc: str = Sodium.pwhash_str("correct horse battery staple")?
+        assert enc.len() > 0
+        assert Sodium.pwhash_str_verify(enc, "correct horse battery staple")
+        assert !Sodium.pwhash_str_verify(enc, "wrong horse")
+        let enc2: str = Sodium.pwhash_str("correct horse battery staple")?
+        assert enc != enc2
+    }
+}
+
+test "pwhash matches the libsodium known-answer vector (Argon2id, fixed salt)" {
+    provide { SodiumSys } {
+        let salt: [u8; 16] = [0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x0au8, 0x0bu8, 0x0cu8, 0x0du8, 0x0eu8, 0x0fu8]
+        let out: Vec<u8> = Sodium.pwhash(32, "hunter2", salt, OPSLIMIT_INTERACTIVE, MEMLIMIT_INTERACTIVE)?
+        let want: Vec<u8> = (try std.enc.hex_decode_vec("de38ef4056078c644010dc358ef96589955af508be3e0935adc39abf3c7d1941")).ok() ?? []
+        assert out.len() == 32
+        assert out == want
+    }
+}
+
+test "pwhash rejects a salt that is not 16 bytes" {
+    provide { SodiumSys } {
+        let bad: [u8; 8] = [0u8; 8]
+        assert (try Sodium.pwhash(32, "hunter2", bad, OPSLIMIT_INTERACTIVE, MEMLIMIT_INTERACTIVE)).is_err()
+    }
+}

@@ -1,0 +1,177 @@
+/// Tests for `std.SecureSet<T>`: set semantics over `std.SecureMap<T, ()>`
+/// (insert reporting, membership, removal, clear), growth past small mode,
+/// and construction under fixed and live randomness.
+namespace std;
+
+// Same fixed key as the SecureMap tests: little-endian
+// `k0 = 0x0706_0504_0302_0100`, `k1 = 0x0f0e_0d0c_0b0a_0908`.
+priv fn ss_key_a() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes([0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x0au8, 0x0bu8, 0x0cu8, 0x0du8, 0x0eu8, 0x0fu8])
+}
+
+test "SecureSet basic insert, contains, remove, clear with a fixed key" {
+    let s: SecureSet<str> = SecureSet.with_key(ss_key_a())
+    assert s.is_empty()
+    assert s.len() == 0
+    assert !s.contains("missing")
+    assert !s.contains_str("missing")
+
+    assert s.insert("one")
+    assert !s.insert("one")
+    assert s.insert("two")
+    assert s.insert("three")
+    assert !s.is_empty()
+    assert s.len() == 3
+    assert s.contains("two")
+    assert s.contains_str("three")
+
+    let es: Vec<str> = s.elements()
+    es.sort()
+    assert es.len() == 3 && es[0] == "one" && es[1] == "three" && es[2] == "two"
+
+    assert s.remove("one")
+    assert !s.remove("one")
+    assert !s.contains("one")
+    assert s.len() == 2
+
+    s.clear()
+    assert s.is_empty()
+    assert s.len() == 0
+    assert !s.contains("two")
+    assert s.insert("two")
+    assert s.len() == 1
+}
+
+test "SecureSet.new and with_capacity work under Random.Fixed and Random.Live" {
+    provide { std.sys.Random.Fixed } {
+        let s: SecureSet<u64> = SecureSet.new()?
+        for i in 0u64..100 {
+            assert s.insert(i)
+        }
+        assert s.len() == 100
+        assert s.contains(42u64)
+        assert !s.contains(1000u64)
+        assert !s.insert(42u64)
+        assert s.len() == 100
+    }
+    provide { std.sys.Random.Live } {
+        let s: SecureSet<str> = SecureSet.with_capacity(64)?
+        for i in 0..64 {
+            assert s.insert("hdr-$i")
+        }
+        assert s.len() == 64
+        assert s.contains("hdr-42")
+        assert !s.contains("hdr-64")
+    }
+}
+
+test "SecureSet grows past small mode and survives removal churn" {
+    let s: SecureSet<u64> = SecureSet.with_key(ss_key_a())
+    for i in 0u64..1200 {
+        assert s.insert(i * 3)
+    }
+    assert s.len() == 1200
+    for i in 0u64..1200 {
+        assert s.contains(i * 3)
+    }
+    for i in 0u64..600 {
+        assert s.remove(i * 3)
+    }
+    assert s.len() == 600
+    for i in 0u64..600 {
+        assert !s.contains(i * 3)
+    }
+    for i in 600u64..1200 {
+        assert s.contains(i * 3)
+    }
+    // Re-adding removed members reports them as new again.
+    assert s.insert(0u64)
+    assert s.len() == 601
+}
+
+test "SecureSet.for_each visits every member once" {
+    let s: SecureSet<u64> = SecureSet.with_key(ss_key_a())
+    for i in 0u64..50 {
+        s.insert(i)
+    }
+    let seen: SecureSet<u64> = SecureSet.with_key(ss_key_a())
+    let count: u64 = 0
+    s.for_each(|x| {
+        assert s.contains(x)
+        seen.insert(x)
+        count += 1
+    })
+    assert count == 50
+    assert seen.len() == 50
+}
+
+// A key type whose SipHash is a constant: every element collides into the
+// same bucket, the worst case a flooding attacker can arrange when the
+// hash itself gives them no resistance. The set must stay correct anyway;
+// the secret key is what protects speed, never correctness.
+@derive(Eq, Copy)
+priv struct AllCollideKey {
+    priv id: u64,
+}
+
+impl SipHash for AllCollideKey {
+    fn sip_hash(x: Self, _key: std.crypto.SipKey) -> u64 { 42 }
+}
+
+test "SecureSet stays correct when every element collides (flooding attack)" {
+    let s: SecureSet<AllCollideKey> = SecureSet.with_key(ss_key_a())
+    for i in 0u64..300 {
+        assert s.insert(AllCollideKey { id: i })
+    }
+    assert s.len() == 300
+    for i in 0u64..300 {
+        assert s.contains(AllCollideKey { id: i })
+    }
+    assert !s.insert(AllCollideKey { id: 7 })
+    for i in 0u64..150 {
+        assert s.remove(AllCollideKey { id: i * 2 })
+    }
+    assert s.len() == 150
+    for i in 0u64..300 {
+        if i % 2 == 0 {
+            assert !s.contains(AllCollideKey { id: i })
+        } else {
+            assert s.contains(AllCollideKey { id: i })
+        }
+    }
+}
+
+test "SecureSet union, intersection, difference, is_subset, is_disjoint" {
+    let a: SecureSet<str> = SecureSet.with_key(ss_key_a())
+    a.insert("one")
+    a.insert("two")
+    a.insert("three")
+    let b: SecureSet<str> = SecureSet.with_key(ss_key_a())
+    b.insert("two")
+    b.insert("four")
+    let c: SecureSet<str> = SecureSet.with_key(ss_key_a())
+    c.insert("one")
+    c.insert("two")
+
+    let u: SecureSet<str> = a.union(b)
+    assert u.len() == 4
+    assert u.contains("one") && u.contains("two") && u.contains("three") && u.contains("four")
+    // The result is a live set, not a snapshot: it accepts new members.
+    assert u.insert("five")
+    assert u.len() == 5
+
+    let i: SecureSet<str> = a.intersection(b)
+    assert i.len() == 1 && i.contains("two")
+
+    let d: SecureSet<str> = a.difference(b)
+    assert d.len() == 2 && d.contains("one") && d.contains("three") && !d.contains("two")
+
+    assert c.is_subset(a)
+    assert !a.is_subset(c)
+    assert !a.is_subset(b)
+    assert a.is_disjoint(SecureSet.with_key(ss_key_a()))
+    assert !a.is_disjoint(b)
+
+    // Operands are untouched by the algebra.
+    assert a.len() == 3 && b.len() == 2 && c.len() == 2
+}

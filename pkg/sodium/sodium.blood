@@ -1,0 +1,77 @@
+/// Validated Blood wrappers over the raw `SodiumSys` bindings: Argon2id
+/// password hashing via libsodium, for programs whose secrets deserve an
+/// audited implementation instead of `std.crypto`'s pre-alpha one.
+///
+/// EARLY PRE-ALPHA bindings; the binding code is UNAUDITED. Do not use in
+/// production. libsodium is the audited component; these wrappers are not.
+namespace sodium;
+
+/// Bytes in libsodium's encoded password-hash string form, NUL included
+/// (`crypto_pwhash_STRBYTES`).
+pub const STRBYTES: u64 = 128
+
+/// Bytes in a `crypto_pwhash` salt (`crypto_pwhash_SALTBYTES`).
+pub const SALTBYTES: u64 = 16
+
+/// libsodium's interactive ops limit for `crypto_pwhash`
+/// (`crypto_pwhash_OPSLIMIT_INTERACTIVE`).
+pub const OPSLIMIT_INTERACTIVE: u64 = 2
+
+/// libsodium's interactive memory limit for `crypto_pwhash`, in bytes
+/// (`crypto_pwhash_MEMLIMIT_INTERACTIVE`).
+pub const MEMLIMIT_INTERACTIVE: u64 = 67108864
+
+/// `crypto_pwhash_ALG_ARGON2ID13`, also libsodium's default algorithm.
+pub const ALG_ARGON2ID13: i32 = 2
+
+pub enum Error {
+    /// A libsodium call returned a failure code.
+    NativeFailure { code: i32 },
+    /// A byte input did not have the required length.
+    InvalidLength { expected: u64, actual: u64 },
+}
+
+/// Initializes libsodium. Returns `false` only when native initialization
+/// fails; safe to call more than once.
+pub fn Sodium.init() -> bool needs { SodiumSys } {
+    SodiumSys.init() >= 0
+}
+
+/// Hashes `password` with Argon2id (libsodium `crypto_pwhash_str`) at the
+/// interactive limits, returning the encoded `$argon2id$...` string, which
+/// carries its own salt and parameters. Verify with
+/// [[Sodium.pwhash_str_verify]].
+pub fn Sodium.pwhash_str(password: str) -> str needs { SodiumSys } fails { Error, std.Malformed } {
+    let out: [u8; 128] = [0u8; 128]
+    let rc: i32 = SodiumSys.pwhash_str(mut out, password, OPSLIMIT_INTERACTIVE, MEMLIMIT_INTERACTIVE)
+    if rc != 0 { fail Error.NativeFailure { code: rc } }
+    let n: u64 = STRBYTES
+    for i in 0u64..STRBYTES {
+        if n == STRBYTES && out[i] == 0u8 { n = i }
+    }
+    let bytes: Vec<u8> = Vec.new()
+    for i in 0u64..n { bytes.push(out[i]) }
+    std.bytes.to_str(bytes.view_of())?
+}
+
+/// Checks `password` against an encoded string produced by
+/// [[Sodium.pwhash_str]] (libsodium `crypto_pwhash_str_verify`).
+pub fn Sodium.pwhash_str_verify(encoded: str, password: str) -> bool needs { SodiumSys } {
+    let buf: [u8; 128] = [0u8; 128]
+    let eb: [u8] = encoded
+    let n: u64 = if eb.len() < STRBYTES { eb.len() } else { STRBYTES }
+    for i in 0u64..n { buf[i] = eb[i] }
+    SodiumSys.pwhash_str_verify(buf, password) == 0
+}
+
+/// Raw Argon2id derivation (libsodium `crypto_pwhash` with
+/// `ALG_ARGON2ID13`): derives `out_len` bytes from `password` and a 16-byte
+/// `salt` at explicit ops/mem limits. Deterministic for fixed inputs; the
+/// caller owns salt generation and storage.
+pub fn Sodium.pwhash(out_len: u64, password: str, salt: [u8], opslimit: u64, memlimit: u64) -> Vec<u8> needs { SodiumSys } fails { Error } {
+    if salt.len() != SALTBYTES { fail Error.InvalidLength { expected: SALTBYTES, actual: salt.len() } }
+    let out: Vec<u8> = Vec.filled(out_len, 0u8)
+    let rc: i32 = SodiumSys.pwhash(mut out, out_len, password, salt, opslimit, memlimit, ALG_ARGON2ID13)
+    if rc != 0 { fail Error.NativeFailure { code: rc } }
+    out
+}

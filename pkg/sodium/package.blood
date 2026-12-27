@@ -1,0 +1,35 @@
+/// EARLY PRE-ALPHA bindings; the binding code is UNAUDITED. Do not use in production.
+/// APIs will change. libsodium itself is maintained separately (by Frank Denis and
+/// contributors) and is the audited component; these Blood bindings are not audited.
+///
+/// `sodium`: narrow trusted bindings to libsodium (`namespace sodium`) via FFI,
+/// starting with Argon2id password hashing (`crypto_pwhash`, `crypto_pwhash_str`,
+/// `crypto_pwhash_str_verify`) and `sodium_init`.
+///
+/// Why this package exists: Blood's own `std.crypto` is, by its authors' statement,
+/// early pre-alpha and unaudited. Programs that must handle secrets today should
+/// route the secret-touching primitives to a library that has survived real audits.
+/// This package is that route for password hashing; more primitives follow the
+/// same pattern.
+///
+/// Trust boundary: `ffi` links native `libsodium` (`-lsodium`), which executes as
+/// trusted native code with host process privileges. Consumers must explicitly
+/// opt in with `Dep { name: "sodium", allow_ffi: true }` and wire
+/// `provide { sodium.SodiumSys }` at a root.
+Package {
+    name: "sodium"
+    src: "."
+    caps: []
+    deps: []
+    ffi: Ffi {
+        symbols: [
+            "sodium_init",
+            "crypto_pwhash",
+            "crypto_pwhash_str",
+            "crypto_pwhash_str_verify",
+        ]
+        common: Link {
+            libs: ["sodium"]
+        }
+    }
+}

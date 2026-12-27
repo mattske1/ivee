@@ -1,0 +1,30 @@
+/// EARLY PRE-ALPHA bindings; the binding code is UNAUDITED. Do not use in production.
+/// APIs will change. libsodium itself is maintained separately and is the audited
+/// component; these Blood bindings are not audited.
+///
+/// Narrow trusted FFI bindings to libsodium.
+///
+/// All raw `crypto_*` operations are `priv` members of
+/// `pub shareable extern service SodiumSys`, so downstream packages wire
+/// `provide { sodium.SodiumSys }` at an authorized root (after opting in via
+/// `Dep { name: "sodium", allow_ffi: true }`) and call only the validated Blood
+/// wrappers in `sodium.blood`.
+///
+/// ABI notes (checked against libsodium's `crypto_pwhash.h`):
+/// - `crypto_pwhash(out, outlen, passwd, passwdlen, salt, opslimit, memlimit, alg)`:
+///   `salt` is a bare pointer to exactly `crypto_pwhash_SALTBYTES` (16) bytes with
+///   no length, so it crosses as `@ptr`; `passwd` carries a length, so it crosses
+///   as a `[u8]` slice (pointer + length). `memlimit` is C `size_t`, which is
+///   `u64` on the 64-bit platforms Blood targets.
+/// - `crypto_pwhash_str(out, passwd, passwdlen, opslimit, memlimit)`: `out` is a
+///   bare pointer to `crypto_pwhash_STRBYTES` (128) bytes, written NUL-terminated.
+/// - `crypto_pwhash_str_verify(str, passwd, passwdlen)`: `str` is a bare pointer
+///   to the NUL-terminated encoded form; returns 0 on match, -1 on mismatch.
+namespace sodium;
+
+pub shareable extern service SodiumSys {
+    priv fn init() -> i32 = "sodium_init";
+    priv fn pwhash(@ptr mut out: [u8], outlen: u64, passwd: [u8], @ptr salt: [u8], opslimit: u64, memlimit: u64, alg: i32) -> i32 = "crypto_pwhash";
+    priv fn pwhash_str(@ptr mut out: [u8], passwd: [u8], opslimit: u64, memlimit: u64) -> i32 = "crypto_pwhash_str";
+    priv fn pwhash_str_verify(@ptr encoded: [u8], passwd: [u8]) -> i32 = "crypto_pwhash_str_verify";
+}
